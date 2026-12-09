@@ -1,0 +1,55 @@
+//@version=6
+strategy("AstraTrade Smart Strategy V1", shorttitle="AstraTrade Test V1", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.1, slippage=2, margin_long=100, margin_short=100, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false)
+// Shared V1 signal engine (keep identical in indicator and strategy).
+fastLen = input.int(20, "Fast EMA", minval=1, group="Trend")
+slowLen = input.int(50, "Slow EMA", minval=2, group="Trend")
+stLen = input.int(10, "Supertrend ATR length", minval=1, group="Trend")
+stFactor = input.float(3.0, "Supertrend factor", minval=0.1, step=0.1, group="Trend")
+rsiLen = input.int(14, "RSI length", minval=2, group="Momentum")
+rsiBuy = input.float(55.0, "Bullish RSI threshold", minval=50, maxval=100, group="Momentum")
+rsiSell = input.float(45.0, "Bearish RSI threshold", minval=0, maxval=50, group="Momentum")
+atrLen = input.int(14, "Risk ATR length", minval=1, group="Risk")
+atrMult = input.float(1.5, "Stop distance (ATR multiplier)", minval=0.1, step=0.1, group="Risk")
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+[superLine, superDir] = ta.supertrend(stFactor, stLen)
+atr = ta.atr(atrLen)
+valid = fastLen < slowLen and rsiBuy > rsiSell
+ready = valid and bar_index >= math.max(math.max(slowLen, rsiLen), math.max(stLen, atrLen)) and not na(superLine) and not na(rsi) and not na(atr) and atr > 0
+bull = ready and fast > slow and close > fast and superDir < 0 and rsi >= rsiBuy
+bear = ready and fast < slow and close < fast and superDir > 0 and rsi <= rsiSell
+buy = barstate.isconfirmed and bull and not bull[1]
+sell = barstate.isconfirmed and bear and not bear[1]
+riskTicks = ready ? math.max(1, int(math.ceil(atr * atrMult / syminfo.mintick))) : 1
+risk = riskTicks * syminfo.mintick
+plot(fast, "Fast EMA", color=#38D5E8, linewidth=2)
+plot(slow, "Slow EMA", color=#F6B85C, linewidth=2)
+plot(superDir < 0 ? superLine : na, "Bullish Supertrend", color=#20C997, linewidth=2, style=plot.style_linebr)
+plot(superDir > 0 ? superLine : na, "Bearish Supertrend", color=#F26078, linewidth=2, style=plot.style_linebr)
+
+targetR = input.float(2.0, "Take profit (R)", minval=0.1, step=0.1, group="Risk")
+direction = input.string("Both", "Allowed direction", options=["Both", "Long only", "Short only"], group="Backtest")
+startTime = input.time(timestamp("01 Jan 2020 00:00 +0000"), "Start entries", group="Backtest")
+endTime = input.time(timestamp("31 Dec 2099 23:59 +0000"), "End entries", group="Backtest")
+inRange = time >= startTime and time <= endTime
+flat = strategy.position_size == 0
+enterLong = buy and flat and inRange and direction != "Short only"
+enterShort = sell and flat and inRange and direction != "Long only"
+var int frozenLoss = na
+var int frozenProfit = na
+if enterLong or enterShort
+    frozenLoss := riskTicks
+    frozenProfit := math.max(1, int(math.round(riskTicks * targetR)))
+    if enterLong
+        strategy.entry("Long", strategy.long)
+        strategy.exit("Long bracket", from_entry="Long", loss=frozenLoss, profit=frozenProfit)
+    else
+        strategy.entry("Short", strategy.short)
+        strategy.exit("Short bracket", from_entry="Short", loss=frozenLoss, profit=frozenProfit)
+plotshape(enterLong, title="Long order submitted", text="BUY", style=shape.labelup, location=location.belowbar, color=#14885F, textcolor=color.white, size=size.tiny)
+plotshape(enterShort, title="Short order submitted", text="SELL", style=shape.labeldown, location=location.abovebar, color=#BE4057, textcolor=color.white, size=size.tiny)
+positionSide = strategy.position_size > 0 ? 1 : strategy.position_size < 0 ? -1 : 0
+plot(positionSide != 0 ? strategy.position_avg_price : na, "Simulated fill", color=#94A7C1, style=plot.style_linebr)
+plot(positionSide != 0 ? strategy.position_avg_price - positionSide * frozenLoss * syminfo.mintick : na, "Bracket SL", color=#F26078, style=plot.style_linebr, linewidth=2)
+plot(positionSide != 0 ? strategy.position_avg_price + positionSide * frozenProfit * syminfo.mintick : na, "Bracket TP", color=#20C997, style=plot.style_linebr, linewidth=2)

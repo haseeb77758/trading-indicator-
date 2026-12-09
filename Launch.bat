@@ -1,10 +1,8 @@
 @echo off
-setlocal
 cd /d "%~dp0"
-if not exist ".venv\Scripts\python.exe" (
+if not exist ".venv\Scripts\pythonw.exe" (
 echo Run Install.bat first.
 pause
 exit /b 1
 )
-".venv\Scripts\python.exe" -m streamlit run app.py --server.address 127.0.0.1 --server.port 8501
-pause
+start "" ".venv\Scripts\pythonw.exe" "%~dp0desktop.py"

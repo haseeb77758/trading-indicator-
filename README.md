@@ -1,15 +1,15 @@
-# AstraTrade Terminal — Windows v0.2
+# AstraTrade Terminal — Windows Desktop v0.3
 
-Local Streamlit demo with premium dark UI, three chart skins, working timeframe selection, candles/line/OHLC, EMA20/50, RSI14, MACD, simulated market heatmap and CSV export. Rebuilt from the supplied prototype; no live data, broker, trained AI, real account, or orders. Not a trading recommendation tool.
+Python desktop application with a dedicated maximized Windows WebView2 window. The Streamlit engine runs locally on a temporary loopback port, with no normal browser tab. Closing the window stops its engine. Premium dark UI, three chart skins, timeframe selection, candles/line/OHLC, EMA20/50, RSI14, MACD, simulated market heatmap and CSV export.
 
 ## Windows installation
-1. Install Python 3.12 from https://www.python.org/downloads/ and enable PATH.
-2. Download this repository via Code > Download ZIP and extract it.
-3. Run Install.bat (internet required to download Python dependencies).
-4. Run Launch.bat. Open http://127.0.0.1:8501 if needed.
-5. Close the command window to stop the server.
+1. Install Python 3.12 (https://www.python.org/downloads/) and Microsoft Edge WebView2 Runtime if missing (https://developer.microsoft.com/microsoft-edge/webview2/).
+2. Download the repository ZIP and extract it.
+3. Run Install.bat (internet required for dependencies).
+4. Run Launch.bat to open the desktop window. For errors, inspect desktop.log.
+5. Close the window to stop the local engine.
 
-The app is bound to localhost. No keys needed. Do not commit passwords or API keys to this public repository.
+Existing users: pull the latest main branch, then rerun Install.bat to add the desktop dependency.
 
 ## Limitations
-Synthetic data is seeded and cached, not real market history; demo timeframes generate separate series, not aggregated market candles. Indicators are descriptive. News, broker execution, paper trading, persistent positions and native EXE are not implemented. Windows runtime and UI testing are pending. Dependencies are ranges rather than a tested lockfile.
+This is a desktop shell around the Python Streamlit interface, not a standalone native EXE or fully native widgets. Synthetic candles, quotes and volume only; no broker, orders, live data, actual AI, or account connection. Timeframes are separate synthetic series. No credentials needed. Never commit credentials to this public repo. Not a trading recommendation tool. Dependencies use ranges, not a lockfile.

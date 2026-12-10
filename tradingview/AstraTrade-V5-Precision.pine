@@ -1,0 +1,318 @@
+//@version=6
+indicator("AstraTrade V5 Precision Edition", shorttitle="AstraTrade V5", overlay=true, max_boxes_count=10, max_lines_count=20, max_labels_count=20)
+mode = input.string("Clean", "Chart display", options=["Clean", "Advanced"], group="Display")
+advanced = mode == "Advanced"
+showTrendLines = input.bool(true, "EMA and Supertrend (Advanced)", group="Display")
+showLevels = input.bool(true, "Latest active reference levels", group="Display")
+showHitLines = input.bool(false, "Keep reached target lines", group="Display")
+showPanel = input.bool(true, "Show dashboard", group="Display")
+showPreview = input.bool(true, "Live provisional labels", group="Display")
+cooldownBars = input.int(5, "Minimum bars between signals", minval=0, maxval=100, group="Signals")
+blockSameActive = input.bool(true, "Suppress same direction while reference active", group="Signals")
+expireBars = input.int(40, "Reference expiry (bars)", minval=1, maxval=500, group="Risk")
+previewAlerts = input.bool(false, "Provisional alerts (can disappear)", group="Alerts")
+fastLen = input.int(20, "Fast EMA", minval=1, group="Trend")
+slowLen = input.int(50, "Slow EMA", minval=2, group="Trend")
+stLen = input.int(10, "Supertrend ATR length", minval=1, group="Trend")
+stFactor = input.float(3.0, "Supertrend factor", minval=0.1, step=0.1, group="Trend")
+rsiLen = input.int(14, "RSI length", minval=2, group="Momentum")
+rsiBuy = input.float(55.0, "Bullish RSI threshold", minval=50, maxval=100, group="Momentum")
+rsiSell = input.float(45.0, "Bearish RSI threshold", minval=0, maxval=50, group="Momentum")
+atrLen = input.int(14, "Risk ATR length", minval=1, group="Risk")
+atrMult = input.float(1.5, "Stop distance (ATR multiplier)", minval=0.1, step=0.1, group="Risk")
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+[superLine, superDir] = ta.supertrend(stFactor, stLen)
+atr = ta.atr(atrLen)
+valid = fastLen < slowLen and rsiBuy > rsiSell
+ready = valid and bar_index >= math.max(math.max(slowLen, rsiLen), math.max(stLen, atrLen)) and not na(superLine) and not na(rsi) and not na(atr) and atr > 0
+// Confirmed swing structure: pivots are only available after right-hand bars close.
+swingLen = input.int(5, "Swing confirmation bars", minval=2, maxval=50, group="Structure")
+zoneATR = input.float(0.2, "Zone half-width (ATR)", minval=0.0, step=0.05, group="Structure")
+filterStructure = input.bool(false, "Require matching structure bias", group="Structure")
+filterHTF = input.bool(false, "Require both higher EMA trends", group="Higher timeframes")
+htfA = input.timeframe("5", "Higher timeframe A", group="Higher timeframes")
+htfB = input.timeframe("15", "Higher timeframe B", group="Higher timeframes")
+htfTrend() =>
+    f = ta.ema(close, fastLen)
+    s = ta.ema(close, slowLen)
+    f[1] > s[1] ? 1 : f[1] < s[1] ? -1 : 0
+aValid = timeframe.in_seconds(htfA) > timeframe.in_seconds()
+bValid = timeframe.in_seconds(htfB) > timeframe.in_seconds()
+aTrend = request.security(syminfo.tickerid, htfA, htfTrend(), lookahead=barmerge.lookahead_on)
+bTrend = request.security(syminfo.tickerid, htfB, htfTrend(), lookahead=barmerge.lookahead_on)
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+var float resistance = na
+var float support = na
+var float rWidth = na
+var float sWidth = na
+var bool rBroken = false
+var bool sBroken = false
+var int structureBias = 0
+var string lastStructure = "NONE"
+if barstate.isconfirmed
+    if not na(ph)
+        resistance := ph
+        rWidth := nz(atr, 0) * zoneATR
+        rBroken := false
+    if not na(pl)
+        support := pl
+        sWidth := nz(atr, 0) * zoneATR
+        sBroken := false
+breakUp = barstate.isconfirmed and not na(resistance) and not rBroken and close > resistance
+breakDown = barstate.isconfirmed and not na(support) and not sBroken and close < support
+// In an overlapping/contradictory swing range, avoid classifying an ambiguous break.
+bosUp = breakUp and not breakDown and structureBias >= 0
+bosDown = breakDown and not breakUp and structureBias <= 0
+chochUp = breakUp and not breakDown and structureBias < 0
+chochDown = breakDown and not breakUp and structureBias > 0
+if breakUp and not breakDown
+    structureBias := 1
+    rBroken := true
+    lastStructure := chochUp ? "CHoCH UP" : "BOS UP"
+if breakDown and not breakUp
+    structureBias := -1
+    sBroken := true
+    lastStructure := chochDown ? "CHoCH DOWN" : "BOS DOWN"
+aBull = aValid and aTrend == 1
+bBull = bValid and bTrend == 1
+aBear = aValid and aTrend == -1
+bBear = bValid and bTrend == -1
+bullScore = (fast > slow ? 1 : 0) + (close > fast ? 1 : 0) + (superDir < 0 ? 1 : 0) + (rsi >= rsiBuy ? 1 : 0) + (structureBias == 1 ? 1 : 0) + (aBull ? 1 : 0) + (bBull ? 1 : 0)
+bearScore = (fast < slow ? 1 : 0) + (close < fast ? 1 : 0) + (superDir > 0 ? 1 : 0) + (rsi <= rsiSell ? 1 : 0) + (structureBias == -1 ? 1 : 0) + (aBear ? 1 : 0) + (bBear ? 1 : 0)
+bull = ready and fast > slow and close > fast and superDir < 0 and rsi >= rsiBuy and (not filterStructure or structureBias == 1) and (not filterHTF or (aBull and bBull))
+bear = ready and fast < slow and close < fast and superDir > 0 and rsi <= rsiSell and (not filterStructure or structureBias == -1) and (not filterHTF or (aBear and bBear))
+riskTicks = ready ? math.max(1, int(math.ceil(atr * atrMult / syminfo.mintick))) : 1
+risk = riskTicks * syminfo.mintick
+plot(advanced and showTrendLines ? fast : na, "Fast EMA", color=#38D5E8, linewidth=2)
+plot(advanced and showTrendLines ? slow : na, "Slow EMA", color=#F6B85C, linewidth=2)
+plot(advanced and showTrendLines and superDir < 0 ? superLine : na, "Bullish Supertrend", color=#20C997, linewidth=2, style=plot.style_linebr)
+plot(advanced and showTrendLines and superDir > 0 ? superLine : na, "Bearish Supertrend", color=#F26078, linewidth=2, style=plot.style_linebr)
+
+showStructure = input.bool(true, "Show structure labels", group="Display")
+showZones = input.bool(true, "Show current swing zones", group="Display")
+plotshape(showStructure and bosUp, title="BOS up", text="BOS", style=shape.labelup, location=location.belowbar, color=#246D94, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and bosDown, title="BOS down", text="BOS", style=shape.labeldown, location=location.abovebar, color=#8B506B, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and chochUp, title="CHoCH up", text="CHoCH", style=shape.labelup, location=location.belowbar, color=#246D94, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and chochDown, title="CHoCH down", text="CHoCH", style=shape.labeldown, location=location.abovebar, color=#8B506B, textcolor=color.white, size=size.tiny)
+var box resistanceBox = na
+var box supportBox = na
+if barstate.islast
+    box.delete(resistanceBox)
+    box.delete(supportBox)
+    if advanced and showZones and not na(resistance) and not rBroken
+        resistanceBox := box.new(math.max(0, bar_index - 30), resistance + rWidth, bar_index + 8, resistance - rWidth, border_color=color.new(#F26078, 45), bgcolor=color.new(#F26078, 90))
+    if advanced and showZones and not na(support) and not sBroken
+        supportBox := box.new(math.max(0, bar_index - 30), support + sWidth, bar_index + 8, support - sWidth, border_color=color.new(#20C997, 45), bgcolor=color.new(#20C997, 90))
+
+// Reference lifecycle: confirmed-bar OHLC touches, never actual broker fills.
+var bool referenceActive = false
+var string referenceStatus = "NONE"
+var int confirmedSide = 0
+var int confirmedBar = na
+var float confirmedEntry = na
+var float confirmedRisk = na
+var int reached = 0
+var int lastSignalBar = na
+var int totalSetups = 0
+var int stopped = 0
+var int completed = 0
+var int expired = 0
+var int superseded = 0
+// Evaluate an old setup before accepting any new setup. Do not count its signal candle.
+// If SL and a fresh TP both touch in the same bar, prioritize SL; earlier credited targets remain.
+if barstate.isconfirmed and referenceActive and bar_index > confirmedBar
+    stopTouched = confirmedSide == 1 ? low <= confirmedEntry - confirmedRisk : high >= confirmedEntry + confirmedRisk
+    if stopTouched
+        referenceActive := false
+        referenceStatus := "SL TOUCHED"
+        stopped += 1
+    else
+        touch1 = confirmedSide == 1 ? high >= confirmedEntry + confirmedRisk : low <= confirmedEntry - confirmedRisk
+        touch2 = confirmedSide == 1 ? high >= confirmedEntry + 2 * confirmedRisk : low <= confirmedEntry - 2 * confirmedRisk
+        touch3 = confirmedSide == 1 ? high >= confirmedEntry + 3 * confirmedRisk : low <= confirmedEntry - 3 * confirmedRisk
+        reached := math.max(reached, touch3 ? 3 : touch2 ? 2 : touch1 ? 1 : 0)
+        if reached == 3
+            referenceActive := false
+            referenceStatus := "TP3 TOUCHED"
+            completed += 1
+        else if bar_index - confirmedBar >= expireBars
+            referenceActive := false
+            referenceStatus := "EXPIRED"
+            expired += 1
+
+// V5 filters: quality gates, not a prediction or probability model.
+profile = input.string("Balanced", "Signal profile", options=["Classic", "Balanced", "Strict retest"], group="Precision")
+adxLen = input.int(14, "ADX length", minval=2, group="Precision")
+adxMin = input.float(20, "Minimum ADX", minval=0, maxval=100, group="Precision")
+maxStretch = input.float(2.0, "Max distance from fast EMA (ATR)", minval=0.1, step=0.1, group="Precision")
+volumeFilter = input.bool(false, "Require relative volume (may be tick volume)", group="Precision")
+volumeLen = input.int(20, "Volume average length", minval=2, group="Precision")
+volumeMin = input.float(1.1, "Minimum relative volume", minval=0.1, step=0.1, group="Precision")
+retestWindow = input.int(12, "Retest window (bars)", minval=1, maxval=100, group="Precision")
+retestATR = input.float(0.25, "Retest tolerance (ATR)", minval=0, step=0.05, group="Precision")
+[diPlus, diMinus, adx] = ta.dmi(adxLen, adxLen)
+volAvg = ta.sma(volume, volumeLen)
+relVol = not na(volAvg) and volAvg > 0 ? volume / volAvg : na
+volOK = not volumeFilter or (not na(relVol) and relVol >= volumeMin)
+stretch = atr > 0 ? math.abs(close - fast) / atr : na
+qualityReady = not na(adx) and not na(stretch)
+trendOK = qualityReady and adx >= adxMin
+stretchOK = qualityReady and stretch <= maxStretch
+classic = profile == "Classic"
+strict = profile == "Strict retest"
+var int retestSide = 0
+var int breakBar = na
+var float breakLevel = na
+var float breakTolerance = na
+// Use confirmed swing breaks; the retest cannot occur on the breakout candle.
+if breakUp and not breakDown
+    retestSide := 1
+    breakBar := bar_index
+    breakLevel := resistance
+    breakTolerance := atr * retestATR
+else if breakDown and not breakUp
+    retestSide := -1
+    breakBar := bar_index
+    breakLevel := support
+    breakTolerance := atr * retestATR
+retestInWindow = retestSide != 0 and not na(breakBar) and bar_index > breakBar and bar_index - breakBar <= retestWindow
+retestLong = retestInWindow and retestSide == 1 and low <= breakLevel + breakTolerance and low >= breakLevel - breakTolerance and close > breakLevel
+retestShort = retestInWindow and retestSide == -1 and high >= breakLevel - breakTolerance and high <= breakLevel + breakTolerance and close < breakLevel
+// Invalidate a broken level if a confirmed candle closes beyond the tolerance in the wrong direction.
+if barstate.isconfirmed and retestSide != 0 and not na(breakBar) and bar_index > breakBar
+    invalidRetest = bar_index - breakBar > retestWindow or (retestSide == 1 ? close < breakLevel - breakTolerance : close > breakLevel + breakTolerance)
+    if invalidRetest
+        retestSide := 0
+        retestLong := false
+        retestShort := false
+qualityBull = classic or (trendOK and stretchOK and diPlus > diMinus and volOK)
+qualityBear = classic or (trendOK and stretchOK and diMinus > diPlus and volOK)
+eligibleBull = bull and qualityBull
+eligibleBear = bear and qualityBear
+// Balanced requires a transition in full gated alignment; strict waits for a retest.
+rawBuy = eligibleBull and (strict ? retestLong : not eligibleBull[1])
+rawSell = eligibleBear and (strict ? retestShort : not eligibleBear[1])
+cooldownOK = na(lastSignalBar) or bar_index - lastSignalBar >= cooldownBars
+allowBuy = cooldownOK and (not blockSameActive or not referenceActive or confirmedSide != 1)
+allowSell = cooldownOK and (not blockSameActive or not referenceActive or confirmedSide != -1)
+buy = barstate.isconfirmed and rawBuy and allowBuy
+sell = barstate.isconfirmed and rawSell and allowSell
+liveBar = barstate.isrealtime and not barstate.isconfirmed
+previewBuy = liveBar and rawBuy and allowBuy
+previewSell = liveBar and rawSell and allowSell
+plotshape(showPreview and previewBuy, title="Provisional BUY", text="BUY?", style=shape.labelup, location=location.belowbar, color=#E0A72D, textcolor=color.black, size=size.small)
+plotshape(showPreview and previewSell, title="Provisional SELL", text="SELL?", style=shape.labeldown, location=location.abovebar, color=#E0A72D, textcolor=color.black, size=size.small)
+plotshape(buy, title="Confirmed BUY", text="BUY", style=shape.labelup, location=location.belowbar, color=#14885F, textcolor=color.white, size=size.small)
+plotshape(sell, title="Confirmed SELL", text="SELL", style=shape.labeldown, location=location.abovebar, color=#BE4057, textcolor=color.white, size=size.small)
+if buy or sell
+    if referenceActive
+        superseded += 1
+    totalSetups += 1
+    referenceActive := true
+    referenceStatus := "ACTIVE"
+    confirmedSide := buy ? 1 : -1
+    confirmedBar := bar_index
+    lastSignalBar := bar_index
+    confirmedEntry := close
+    confirmedRisk := risk
+    reached := 0
+    if strict
+        retestSide := 0
+    alert("ASTRATRADE V5 CONFIRMED " + (buy ? "BUY" : "SELL") + " | " + syminfo.tickerid + " | " + timeframe.period + " | Ref " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+varip bool sentBuy = false
+varip bool sentSell = false
+if barstate.isnew
+    sentBuy := false
+    sentSell := false
+if previewAlerts and previewBuy and not sentBuy
+    sentBuy := true
+    alert("V5 PROVISIONAL BUY (can change) | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick), alert.freq_all)
+if previewAlerts and previewSell and not sentSell
+    sentSell := true
+    alert("V5 PROVISIONAL SELL (can change) | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick), alert.freq_all)
+alertcondition(buy, "V5 Confirmed BUY", "Confirmed BUY | {{ticker}} | {{interval}} | {{close}}")
+alertcondition(sell, "V5 Confirmed SELL", "Confirmed SELL | {{ticker}} | {{interval}} | {{close}}")
+
+// Optional preview replaces display only; it does not alter confirmed tracking.
+isPreview = showPreview and (previewBuy or previewSell)
+activeSide = isPreview ? (previewBuy ? 1 : -1) : referenceActive ? confirmedSide : 0
+activeEntry = isPreview ? close : confirmedEntry
+activeRisk = isPreview ? risk : confirmedRisk
+activeBar = isPreview ? bar_index : confirmedBar
+activeReached = isPreview ? 0 : reached
+sl = math.round_to_mintick(activeEntry - activeSide * activeRisk)
+tp1 = math.round_to_mintick(activeEntry + activeSide * activeRisk)
+tp2 = math.round_to_mintick(activeEntry + activeSide * activeRisk * 2)
+tp3 = math.round_to_mintick(activeEntry + activeSide * activeRisk * 3)
+var line[] levels = array.new_line()
+var label[] tags = array.new_label()
+if barstate.islast
+    while array.size(levels) > 0
+        line.delete(array.pop(levels))
+    while array.size(tags) > 0
+        label.delete(array.pop(tags))
+    if showLevels and activeSide != 0 and not na(activeEntry) and not na(activeBar)
+        prices = array.from(activeEntry, sl, tp1, tp2, tp3)
+        names = array.from("REF", "SL", "TP1", "TP2", "TP3")
+        colors = array.from(#8194AD, #F26078, #20C997, #20C997, #20C997)
+        for i = 0 to 4
+            hit = i >= 2 and activeReached >= i - 1
+            if not hit or showHitLines
+                v = array.get(prices, i)
+                c = isPreview ? #E0A72D : hit ? #8194AD : array.get(colors, i)
+                x1 = advanced ? math.max(activeBar, bar_index - 9999) : math.max(activeBar, bar_index - 2)
+                x2 = bar_index + (advanced ? 8 : 4)
+                array.push(levels, line.new(x1, v, x2, v, color=c, style=isPreview or hit ? line.style_dashed : line.style_solid, width=1))
+                array.push(tags, label.new(x2, v, array.get(names, i) + (hit ? " HIT " : " ") + str.tostring(v, format.mintick), style=label.style_label_left, color=c, textcolor=color.white, size=size.small))
+
+secondsLeft = not na(time_close) ? int(math.max(0, math.ceil((time_close - timenow) / 1000.0))) : na
+countdown = liveBar and not na(secondsLeft) ? str.tostring(int(math.floor(secondsLeft / 60))) + "m " + str.tostring(secondsLeft % 60) + "s" : "N/A"
+state = not valid ? "CHECK INPUTS" : not ready ? "WARMUP" : previewBuy ? "BUY? PREVIEW" : previewSell ? "SELL? PREVIEW" : buy ? "BUY CONFIRMED" : sell ? "SELL CONFIRMED" : (rawBuy or rawSell) and not cooldownOK ? "COOLDOWN" : (rawBuy and not allowBuy) or (rawSell and not allowSell) ? "DUPLICATE BLOCK" : not classic and not trendOK ? "NO TRADE / ADX" : not classic and not stretchOK ? "WAIT / EXTENDED" : not classic and not volOK ? "WAIT / VOLUME" : strict and (eligibleBull or eligibleBear) ? "WAIT / RETEST" : eligibleBull ? "BULL ALIGNMENT" : eligibleBear ? "BEAR ALIGNMENT" : "WAIT / MIXED"
+stateColor = previewBuy or previewSell ? #E0A72D : bull ? #20C997 : bear ? #F26078 : color.silver
+refText = isPreview ? "PREVIEW ONLY" : referenceStatus
+targetText = (reached >= 1 ? "1 HIT" : "1 -") + " | " + (reached >= 2 ? "2 HIT" : "2 -") + " | " + (reached >= 3 ? "3 HIT" : "3 -")
+cooldownLeft = na(lastSignalBar) ? 0 : math.max(0, cooldownBars - (bar_index - lastSignalBar))
+var table panel = table.new(position.top_right, 2, advanced ? 18 : 12, bgcolor=#101A2A, frame_color=#334862, frame_width=1)
+cell(int col, int row, string value, color ink) =>
+    table.cell(panel, col, row, value, text_color=ink, text_size=size.small)
+if barstate.islast and showPanel
+    cell(0, 0, "ASTRATRADE", #38D5E8)
+    cell(1, 0, "V5 " + (advanced ? "PRO" : "CLEAN"), color.white)
+    cell(0, 1, syminfo.ticker + " / " + timeframe.period, #A9BBD0)
+    cell(1, 1, str.tostring(close, format.mintick), color.white)
+    cell(0, 2, "Candle / feed*", #A9BBD0)
+    cell(1, 2, liveBar ? countdown : "CLOSED / HISTORY", color.white)
+    cell(0, 3, "Current setup", #A9BBD0)
+    cell(1, 3, state, stateColor)
+    cell(0, 4, "Alignment B / S", #A9BBD0)
+    cell(1, 4, str.tostring(bullScore) + "/7 | " + str.tostring(bearScore) + "/7", color.white)
+    cell(0, 5, "Last confirmed", #A9BBD0)
+    cell(1, 5, confirmedSide == 1 ? "BUY" : confirmedSide == -1 ? "SELL" : "NONE", confirmedSide == 1 ? #20C997 : confirmedSide == -1 ? #F26078 : color.silver)
+    cell(0, 6, "Reference status", #A9BBD0)
+    cell(1, 6, refText, isPreview ? #E0A72D : referenceActive ? #20C997 : color.silver)
+    cell(0, 7, "Confirmed TP touches", #A9BBD0)
+    cell(1, 7, confirmedSide == 0 ? "NONE" : targetText, reached > 0 ? #20C997 : color.silver)
+    cell(0, 8, "Cooldown bars", #A9BBD0)
+    cell(1, 8, str.tostring(cooldownLeft), color.white)
+    cell(0, 9, "Profile / ADX", #A9BBD0)
+    cell(1, 9, profile + " / " + str.tostring(adx, "#.0"), color.white)
+    cell(0, 10, "EMA distance / ATR", #A9BBD0)
+    cell(1, 10, str.tostring(stretch, "#.00") + "x", not classic and not stretchOK ? #E0A72D : color.white)
+    cell(0, 11, "Retest watch", #A9BBD0)
+    cell(1, 11, retestSide == 1 ? "UP LEVEL" : retestSide == -1 ? "DOWN LEVEL" : "NONE", color.white)
+    if advanced
+        cell(0, 12, "RSI / Supertrend", #A9BBD0)
+        cell(1, 12, str.tostring(rsi, "#.0") + " / " + (superDir < 0 ? "UP" : "DOWN"), color.white)
+        cell(0, 13, "Structure", #A9BBD0)
+        cell(1, 13, lastStructure, color.white)
+        cell(0, 14, "HTF " + htfA + " / " + htfB, #A9BBD0)
+        cell(1, 14, (not aValid ? "N/A" : aBull ? "BULL" : aBear ? "BEAR" : "FLAT") + " / " + (not bValid ? "N/A" : bBull ? "BULL" : bBear ? "BEAR" : "FLAT"), color.white)
+        cell(0, 15, "Setups / TP3 / SL", #A9BBD0)
+        cell(1, 15, str.tostring(totalSetups) + " / " + str.tostring(completed) + " / " + str.tostring(stopped), color.white)
+        cell(0, 16, "Expired / Replaced", #A9BBD0)
+        cell(1, 16, str.tostring(expired) + " / " + str.tostring(superseded), color.white)
+        cell(0, 17, "Calculation UTC*", #A9BBD0)
+        cell(1, 17, str.format_time(timenow, "HH:mm:ss", "UTC"), color.white)

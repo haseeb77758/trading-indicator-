@@ -1,0 +1,109 @@
+//@version=6
+strategy("AstraTrade Strategy V3", shorttitle="AstraTrade Test V3", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=10, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.1, slippage=2, margin_long=100, margin_short=100, calc_on_every_tick=false, calc_on_order_fills=false, process_orders_on_close=false)
+fastLen = input.int(20, "Fast EMA", minval=1, group="Trend")
+slowLen = input.int(50, "Slow EMA", minval=2, group="Trend")
+stLen = input.int(10, "Supertrend ATR length", minval=1, group="Trend")
+stFactor = input.float(3.0, "Supertrend factor", minval=0.1, step=0.1, group="Trend")
+rsiLen = input.int(14, "RSI length", minval=2, group="Momentum")
+rsiBuy = input.float(55.0, "Bullish RSI threshold", minval=50, maxval=100, group="Momentum")
+rsiSell = input.float(45.0, "Bearish RSI threshold", minval=0, maxval=50, group="Momentum")
+atrLen = input.int(14, "Risk ATR length", minval=1, group="Risk")
+atrMult = input.float(1.5, "Stop distance (ATR multiplier)", minval=0.1, step=0.1, group="Risk")
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+[superLine, superDir] = ta.supertrend(stFactor, stLen)
+atr = ta.atr(atrLen)
+valid = fastLen < slowLen and rsiBuy > rsiSell
+ready = valid and bar_index >= math.max(math.max(slowLen, rsiLen), math.max(stLen, atrLen)) and not na(superLine) and not na(rsi) and not na(atr) and atr > 0
+// Confirmed swing structure: pivots are only available after right-hand bars close.
+swingLen = input.int(5, "Swing confirmation bars", minval=2, maxval=50, group="Structure")
+zoneATR = input.float(0.2, "Zone half-width (ATR)", minval=0.0, step=0.05, group="Structure")
+filterStructure = input.bool(false, "Require matching structure bias", group="Structure")
+filterHTF = input.bool(false, "Require both higher EMA trends", group="Higher timeframes")
+htfA = input.timeframe("5", "Higher timeframe A", group="Higher timeframes")
+htfB = input.timeframe("15", "Higher timeframe B", group="Higher timeframes")
+htfTrend() =>
+    f = ta.ema(close, fastLen)
+    s = ta.ema(close, slowLen)
+    f[1] > s[1] ? 1 : f[1] < s[1] ? -1 : 0
+aValid = timeframe.in_seconds(htfA) > timeframe.in_seconds()
+bValid = timeframe.in_seconds(htfB) > timeframe.in_seconds()
+aTrend = request.security(syminfo.tickerid, htfA, htfTrend(), lookahead=barmerge.lookahead_on)
+bTrend = request.security(syminfo.tickerid, htfB, htfTrend(), lookahead=barmerge.lookahead_on)
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+var float resistance = na
+var float support = na
+var float rWidth = na
+var float sWidth = na
+var bool rBroken = false
+var bool sBroken = false
+var int structureBias = 0
+var string lastStructure = "NONE"
+if barstate.isconfirmed
+    if not na(ph)
+        resistance := ph
+        rWidth := nz(atr, 0) * zoneATR
+        rBroken := false
+    if not na(pl)
+        support := pl
+        sWidth := nz(atr, 0) * zoneATR
+        sBroken := false
+breakUp = barstate.isconfirmed and not na(resistance) and not rBroken and close > resistance
+breakDown = barstate.isconfirmed and not na(support) and not sBroken and close < support
+// In an overlapping/contradictory swing range, avoid classifying an ambiguous break.
+bosUp = breakUp and not breakDown and structureBias >= 0
+bosDown = breakDown and not breakUp and structureBias <= 0
+chochUp = breakUp and not breakDown and structureBias < 0
+chochDown = breakDown and not breakUp and structureBias > 0
+if breakUp and not breakDown
+    structureBias := 1
+    rBroken := true
+    lastStructure := chochUp ? "CHoCH UP" : "BOS UP"
+if breakDown and not breakUp
+    structureBias := -1
+    sBroken := true
+    lastStructure := chochDown ? "CHoCH DOWN" : "BOS DOWN"
+aBull = aValid and aTrend == 1
+bBull = bValid and bTrend == 1
+aBear = aValid and aTrend == -1
+bBear = bValid and bTrend == -1
+bullScore = (fast > slow ? 1 : 0) + (close > fast ? 1 : 0) + (superDir < 0 ? 1 : 0) + (rsi >= rsiBuy ? 1 : 0) + (structureBias == 1 ? 1 : 0) + (aBull ? 1 : 0) + (bBull ? 1 : 0)
+bearScore = (fast < slow ? 1 : 0) + (close < fast ? 1 : 0) + (superDir > 0 ? 1 : 0) + (rsi <= rsiSell ? 1 : 0) + (structureBias == -1 ? 1 : 0) + (aBear ? 1 : 0) + (bBear ? 1 : 0)
+bull = ready and fast > slow and close > fast and superDir < 0 and rsi >= rsiBuy and (not filterStructure or structureBias == 1) and (not filterHTF or (aBull and bBull))
+bear = ready and fast < slow and close < fast and superDir > 0 and rsi <= rsiSell and (not filterStructure or structureBias == -1) and (not filterHTF or (aBear and bBear))
+buy = barstate.isconfirmed and bull and not bull[1]
+sell = barstate.isconfirmed and bear and not bear[1]
+riskTicks = ready ? math.max(1, int(math.ceil(atr * atrMult / syminfo.mintick))) : 1
+risk = riskTicks * syminfo.mintick
+plot(fast, "Fast EMA", color=#38D5E8, linewidth=2)
+plot(slow, "Slow EMA", color=#F6B85C, linewidth=2)
+plot(superDir < 0 ? superLine : na, "Bullish Supertrend", color=#20C997, linewidth=2, style=plot.style_linebr)
+plot(superDir > 0 ? superLine : na, "Bearish Supertrend", color=#F26078, linewidth=2, style=plot.style_linebr)
+
+targetR = input.float(2.0, "Take profit (R)", minval=0.1, step=0.1, group="Risk")
+direction = input.string("Both", "Allowed direction", options=["Both", "Long only", "Short only"], group="Backtest")
+startTime = input.time(timestamp("01 Jan 2020 00:00 +0000"), "Start entries", group="Backtest")
+endTime = input.time(timestamp("31 Dec 2099 23:59 +0000"), "End entries", group="Backtest")
+inRange = time >= startTime and time <= endTime
+flat = strategy.position_size == 0
+enterLong = buy and flat and inRange and direction != "Short only"
+enterShort = sell and flat and inRange and direction != "Long only"
+var int frozenLoss = na
+var int frozenProfit = na
+if enterLong or enterShort
+    frozenLoss := riskTicks
+    frozenProfit := math.max(1, int(math.round(riskTicks * targetR)))
+    if enterLong
+        strategy.entry("Long", strategy.long)
+        strategy.exit("Long bracket", from_entry="Long", loss=frozenLoss, profit=frozenProfit)
+    else
+        strategy.entry("Short", strategy.short)
+        strategy.exit("Short bracket", from_entry="Short", loss=frozenLoss, profit=frozenProfit)
+plotshape(enterLong, title="Long order submitted", text="BUY", style=shape.labelup, location=location.belowbar, color=#14885F, textcolor=color.white, size=size.tiny)
+plotshape(enterShort, title="Short order submitted", text="SELL", style=shape.labeldown, location=location.abovebar, color=#BE4057, textcolor=color.white, size=size.tiny)
+positionSide = strategy.position_size > 0 ? 1 : strategy.position_size < 0 ? -1 : 0
+plot(positionSide != 0 ? strategy.position_avg_price : na, "Simulated fill", color=#94A7C1, style=plot.style_linebr)
+plot(positionSide != 0 ? strategy.position_avg_price - positionSide * frozenLoss * syminfo.mintick : na, "Bracket SL", color=#F26078, style=plot.style_linebr, linewidth=2)
+plot(positionSide != 0 ? strategy.position_avg_price + positionSide * frozenProfit * syminfo.mintick : na, "Bracket TP", color=#20C997, style=plot.style_linebr, linewidth=2)

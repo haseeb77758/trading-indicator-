@@ -1,0 +1,216 @@
+//@version=6
+indicator("AstraTrade V3 Structure & Realtime", shorttitle="AstraTrade V3", overlay=true, max_boxes_count=10, max_lines_count=20, max_labels_count=20)
+fastLen = input.int(20, "Fast EMA", minval=1, group="Trend")
+slowLen = input.int(50, "Slow EMA", minval=2, group="Trend")
+stLen = input.int(10, "Supertrend ATR length", minval=1, group="Trend")
+stFactor = input.float(3.0, "Supertrend factor", minval=0.1, step=0.1, group="Trend")
+rsiLen = input.int(14, "RSI length", minval=2, group="Momentum")
+rsiBuy = input.float(55.0, "Bullish RSI threshold", minval=50, maxval=100, group="Momentum")
+rsiSell = input.float(45.0, "Bearish RSI threshold", minval=0, maxval=50, group="Momentum")
+atrLen = input.int(14, "Risk ATR length", minval=1, group="Risk")
+atrMult = input.float(1.5, "Stop distance (ATR multiplier)", minval=0.1, step=0.1, group="Risk")
+fast = ta.ema(close, fastLen)
+slow = ta.ema(close, slowLen)
+rsi = ta.rsi(close, rsiLen)
+[superLine, superDir] = ta.supertrend(stFactor, stLen)
+atr = ta.atr(atrLen)
+valid = fastLen < slowLen and rsiBuy > rsiSell
+ready = valid and bar_index >= math.max(math.max(slowLen, rsiLen), math.max(stLen, atrLen)) and not na(superLine) and not na(rsi) and not na(atr) and atr > 0
+// Confirmed swing structure: pivots are only available after right-hand bars close.
+swingLen = input.int(5, "Swing confirmation bars", minval=2, maxval=50, group="Structure")
+zoneATR = input.float(0.2, "Zone half-width (ATR)", minval=0.0, step=0.05, group="Structure")
+filterStructure = input.bool(false, "Require matching structure bias", group="Structure")
+filterHTF = input.bool(false, "Require both higher EMA trends", group="Higher timeframes")
+htfA = input.timeframe("5", "Higher timeframe A", group="Higher timeframes")
+htfB = input.timeframe("15", "Higher timeframe B", group="Higher timeframes")
+htfTrend() =>
+    f = ta.ema(close, fastLen)
+    s = ta.ema(close, slowLen)
+    f[1] > s[1] ? 1 : f[1] < s[1] ? -1 : 0
+aValid = timeframe.in_seconds(htfA) > timeframe.in_seconds()
+bValid = timeframe.in_seconds(htfB) > timeframe.in_seconds()
+aTrend = request.security(syminfo.tickerid, htfA, htfTrend(), lookahead=barmerge.lookahead_on)
+bTrend = request.security(syminfo.tickerid, htfB, htfTrend(), lookahead=barmerge.lookahead_on)
+ph = ta.pivothigh(high, swingLen, swingLen)
+pl = ta.pivotlow(low, swingLen, swingLen)
+var float resistance = na
+var float support = na
+var float rWidth = na
+var float sWidth = na
+var bool rBroken = false
+var bool sBroken = false
+var int structureBias = 0
+var string lastStructure = "NONE"
+if barstate.isconfirmed
+    if not na(ph)
+        resistance := ph
+        rWidth := nz(atr, 0) * zoneATR
+        rBroken := false
+    if not na(pl)
+        support := pl
+        sWidth := nz(atr, 0) * zoneATR
+        sBroken := false
+breakUp = barstate.isconfirmed and not na(resistance) and not rBroken and close > resistance
+breakDown = barstate.isconfirmed and not na(support) and not sBroken and close < support
+// In an overlapping/contradictory swing range, avoid classifying an ambiguous break.
+bosUp = breakUp and not breakDown and structureBias >= 0
+bosDown = breakDown and not breakUp and structureBias <= 0
+chochUp = breakUp and not breakDown and structureBias < 0
+chochDown = breakDown and not breakUp and structureBias > 0
+if breakUp and not breakDown
+    structureBias := 1
+    rBroken := true
+    lastStructure := chochUp ? "CHoCH UP" : "BOS UP"
+if breakDown and not breakUp
+    structureBias := -1
+    sBroken := true
+    lastStructure := chochDown ? "CHoCH DOWN" : "BOS DOWN"
+aBull = aValid and aTrend == 1
+bBull = bValid and bTrend == 1
+aBear = aValid and aTrend == -1
+bBear = bValid and bTrend == -1
+bullScore = (fast > slow ? 1 : 0) + (close > fast ? 1 : 0) + (superDir < 0 ? 1 : 0) + (rsi >= rsiBuy ? 1 : 0) + (structureBias == 1 ? 1 : 0) + (aBull ? 1 : 0) + (bBull ? 1 : 0)
+bearScore = (fast < slow ? 1 : 0) + (close < fast ? 1 : 0) + (superDir > 0 ? 1 : 0) + (rsi <= rsiSell ? 1 : 0) + (structureBias == -1 ? 1 : 0) + (aBear ? 1 : 0) + (bBear ? 1 : 0)
+bull = ready and fast > slow and close > fast and superDir < 0 and rsi >= rsiBuy and (not filterStructure or structureBias == 1) and (not filterHTF or (aBull and bBull))
+bear = ready and fast < slow and close < fast and superDir > 0 and rsi <= rsiSell and (not filterStructure or structureBias == -1) and (not filterHTF or (aBear and bBear))
+buy = barstate.isconfirmed and bull and not bull[1]
+sell = barstate.isconfirmed and bear and not bear[1]
+riskTicks = ready ? math.max(1, int(math.ceil(atr * atrMult / syminfo.mintick))) : 1
+risk = riskTicks * syminfo.mintick
+plot(fast, "Fast EMA", color=#38D5E8, linewidth=2)
+plot(slow, "Slow EMA", color=#F6B85C, linewidth=2)
+plot(superDir < 0 ? superLine : na, "Bullish Supertrend", color=#20C997, linewidth=2, style=plot.style_linebr)
+plot(superDir > 0 ? superLine : na, "Bearish Supertrend", color=#F26078, linewidth=2, style=plot.style_linebr)
+
+showStructure = input.bool(true, "Show structure labels", group="Display")
+showZones = input.bool(true, "Show current swing zones", group="Display")
+plotshape(showStructure and bosUp, title="BOS up", text="BOS", style=shape.labelup, location=location.belowbar, color=#246D94, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and bosDown, title="BOS down", text="BOS", style=shape.labeldown, location=location.abovebar, color=#8B506B, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and chochUp, title="CHoCH up", text="CHoCH", style=shape.labelup, location=location.belowbar, color=#246D94, textcolor=color.white, size=size.tiny)
+plotshape(showStructure and chochDown, title="CHoCH down", text="CHoCH", style=shape.labeldown, location=location.abovebar, color=#8B506B, textcolor=color.white, size=size.tiny)
+var box resistanceBox = na
+var box supportBox = na
+if barstate.islast
+    box.delete(resistanceBox)
+    box.delete(supportBox)
+    if showZones and not na(resistance) and not rBroken
+        resistanceBox := box.new(math.max(0, bar_index - 30), resistance + rWidth, bar_index + 8, resistance - rWidth, border_color=color.new(#F26078, 45), bgcolor=color.new(#F26078, 90))
+    if showZones and not na(support) and not sBroken
+        supportBox := box.new(math.max(0, bar_index - 30), support + sWidth, bar_index + 8, support - sWidth, border_color=color.new(#20C997, 45), bgcolor=color.new(#20C997, 90))
+showPreview = input.bool(true, "Show live intrabar previews", group="Display")
+showLevels = input.bool(true, "Show latest setup levels only", group="Display")
+showPanel = input.bool(true, "Show live dashboard", group="Display")
+previewAlerts = input.bool(false, "Enable provisional alerts (may disappear)", group="Alerts")
+// Indicators execute on every available realtime feed update; they cannot accelerate the feed.
+liveBar = barstate.isrealtime and not barstate.isconfirmed
+previewBuy = liveBar and bull and not bull[1]
+previewSell = liveBar and bear and not bear[1]
+plotshape(showPreview and previewBuy, title="Provisional BUY", text="BUY?", style=shape.labelup, location=location.belowbar, color=#E0A72D, textcolor=color.black, size=size.small)
+plotshape(showPreview and previewSell, title="Provisional SELL", text="SELL?", style=shape.labeldown, location=location.abovebar, color=#E0A72D, textcolor=color.black, size=size.small)
+plotshape(buy, title="Confirmed BUY", text="BUY", style=shape.labelup, location=location.belowbar, color=#14885F, textcolor=color.white, size=size.small)
+plotshape(sell, title="Confirmed SELL", text="SELL", style=shape.labeldown, location=location.abovebar, color=#BE4057, textcolor=color.white, size=size.small)
+
+expireBars = input.int(40, "Reference expiry (bars)", minval=1, maxval=500, group="Risk")
+var bool referenceActive = false
+var string referenceStatus = "NONE"
+var int confirmedSide = 0
+var int confirmedBar = na
+var float confirmedEntry = na
+var float confirmedRisk = na
+// Evaluate previous reference only after its signal bar; stop takes priority if both touch.
+if barstate.isconfirmed and referenceActive and bar_index > confirmedBar
+    stopTouched = confirmedSide == 1 ? low <= confirmedEntry - confirmedRisk : high >= confirmedEntry + confirmedRisk
+    finalTouched = confirmedSide == 1 ? high >= confirmedEntry + 3 * confirmedRisk : low <= confirmedEntry - 3 * confirmedRisk
+    if stopTouched or finalTouched or bar_index - confirmedBar >= expireBars
+        referenceActive := false
+        referenceStatus := stopTouched ? "SL TOUCHED" : finalTouched ? "TP3 TOUCHED" : "EXPIRED"
+if buy or sell
+    referenceActive := true
+    referenceStatus := "ACTIVE"
+    confirmedSide := buy ? 1 : -1
+    confirmedBar := bar_index
+    confirmedEntry := close
+    confirmedRisk := risk
+    alert("CONFIRMED " + (buy ? "BUY" : "SELL") + " | " + syminfo.tickerid + " | " + timeframe.period + " | Ref " + str.tostring(close, format.mintick), alert.freq_once_per_bar_close)
+
+// Optional once-per-direction-per-bar provisional notification; varip survives intrabar rollback.
+varip bool sentBuy = false
+varip bool sentSell = false
+if barstate.isnew
+    sentBuy := false
+    sentSell := false
+if previewAlerts and previewBuy and not sentBuy
+    sentBuy := true
+    alert("PROVISIONAL BUY (can change) | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick), alert.freq_all)
+if previewAlerts and previewSell and not sentSell
+    sentSell := true
+    alert("PROVISIONAL SELL (can change) | " + syminfo.tickerid + " | " + str.tostring(close, format.mintick), alert.freq_all)
+alertcondition(buy, "Confirmed BUY", "Confirmed BUY | {{ticker}} | {{interval}} | {{close}}")
+alertcondition(sell, "Confirmed SELL", "Confirmed SELL | {{ticker}} | {{interval}} | {{close}}")
+
+isPreview = showPreview and (previewBuy or previewSell)
+activeSide = isPreview ? (previewBuy ? 1 : -1) : referenceActive ? confirmedSide : 0
+activeEntry = isPreview ? close : confirmedEntry
+activeRisk = isPreview ? risk : confirmedRisk
+activeBar = isPreview ? bar_index : confirmedBar
+sl = math.round_to_mintick(activeEntry - activeSide * activeRisk)
+tp1 = math.round_to_mintick(activeEntry + activeSide * activeRisk)
+tp2 = math.round_to_mintick(activeEntry + activeSide * activeRisk * 2)
+tp3 = math.round_to_mintick(activeEntry + activeSide * activeRisk * 3)
+var line[] levels = array.new_line()
+var label[] tags = array.new_label()
+if barstate.islast
+    while array.size(levels) > 0
+        line.delete(array.pop(levels))
+    while array.size(tags) > 0
+        label.delete(array.pop(tags))
+    if showLevels and activeSide != 0 and not na(activeEntry) and not na(activeBar)
+        prices = array.from(activeEntry, sl, tp1, tp2, tp3)
+        names = array.from("REF", "SL", "TP1", "TP2", "TP3")
+        colors = array.from(#94A7C1, #F26078, #20C997, #20C997, #20C997)
+        for i = 0 to 4
+            v = array.get(prices, i)
+            c = isPreview ? #E0A72D : array.get(colors, i)
+            array.push(levels, line.new(math.max(activeBar, bar_index - 9999), v, bar_index + 8, v, color=c, style=isPreview ? line.style_dashed : line.style_solid, width=1))
+            array.push(tags, label.new(bar_index + 8, v, array.get(names, i) + " " + str.tostring(v, format.mintick), style=label.style_label_left, color=c, textcolor=color.white, size=size.small))
+
+secondsLeft = not na(time_close) ? int(math.max(0, math.ceil((time_close - timenow) / 1000.0))) : na
+countdown = liveBar and not na(secondsLeft) ? str.tostring(int(math.floor(secondsLeft / 3600))) + "h " + str.tostring(int(math.floor(secondsLeft % 3600 / 60))) + "m " + str.tostring(secondsLeft % 60) + "s" : "N/A"
+state = not valid ? "CHECK INPUTS" : not ready ? "WARMUP" : previewBuy ? "BUY? PREVIEW" : previewSell ? "SELL? PREVIEW" : bull ? "BULL ALIGNMENT" : bear ? "BEAR ALIGNMENT" : "WAIT / MIXED"
+stateColor = previewBuy or previewSell ? #E0A72D : bull ? #20C997 : bear ? #F26078 : color.silver
+var table panel = table.new(position.top_right, 2, 17, bgcolor=#101A2A, frame_color=#334862, frame_width=1)
+if barstate.islast and showPanel
+    table.cell(panel, 0, 0, "ASTRATRADE", text_color=#38D5E8)
+    table.cell(panel, 1, 0, "V3 STRUCTURE", text_color=color.white)
+    table.cell(panel, 0, 1, "Market / TF", text_color=#A9BBD0)
+    table.cell(panel, 1, 1, syminfo.ticker + " / " + timeframe.period, text_color=color.white)
+    table.cell(panel, 0, 2, "Feed price", text_color=#A9BBD0)
+    table.cell(panel, 1, 2, str.tostring(close, format.mintick), text_color=color.white)
+    table.cell(panel, 0, 3, "Candle remaining*", text_color=#A9BBD0)
+    table.cell(panel, 1, 3, countdown, text_color=color.white)
+    table.cell(panel, 0, 4, "RSI", text_color=#A9BBD0)
+    table.cell(panel, 1, 4, str.tostring(rsi, "#.0"), text_color=color.white)
+    table.cell(panel, 0, 5, "EMA trend", text_color=#A9BBD0)
+    table.cell(panel, 1, 5, fast > slow ? "BULL" : fast < slow ? "BEAR" : "FLAT", text_color=fast > slow ? #20C997 : fast < slow ? #F26078 : color.silver)
+    table.cell(panel, 0, 6, "Supertrend", text_color=#A9BBD0)
+    table.cell(panel, 1, 6, superDir < 0 ? "UP" : "DOWN", text_color=superDir < 0 ? #20C997 : #F26078)
+    table.cell(panel, 0, 7, "Current setup", text_color=#A9BBD0)
+    table.cell(panel, 1, 7, state, text_color=stateColor)
+    table.cell(panel, 0, 8, "Last confirmed", text_color=#A9BBD0)
+    table.cell(panel, 1, 8, confirmedSide == 1 ? "BUY" : confirmedSide == -1 ? "SELL" : "NONE", text_color=confirmedSide == 1 ? #20C997 : confirmedSide == -1 ? #F26078 : color.silver)
+    table.cell(panel, 0, 9, "Execution state", text_color=#A9BBD0)
+    table.cell(panel, 1, 9, liveBar ? "OPEN BAR UPDATE" : "CLOSED / HISTORY", text_color=color.white)
+    table.cell(panel, 0, 10, "Last calculation (UTC)", text_color=#A9BBD0)
+    table.cell(panel, 1, 10, str.format_time(timenow, "HH:mm:ss", "UTC"), text_color=color.white)
+    table.cell(panel, 0, 11, "Structure", text_color=#A9BBD0)
+    table.cell(panel, 1, 11, lastStructure, text_color=structureBias == 1 ? #20C997 : structureBias == -1 ? #F26078 : color.silver)
+    table.cell(panel, 0, 12, htfA + " HTF closed", text_color=#A9BBD0)
+    table.cell(panel, 1, 12, not aValid ? "N/A" : aBull ? "BULL" : aBear ? "BEAR" : "FLAT / WARMUP", text_color=not aValid ? color.silver : aBull ? #20C997 : aBear ? #F26078 : color.silver)
+    table.cell(panel, 0, 13, htfB + " HTF closed", text_color=#A9BBD0)
+    table.cell(panel, 1, 13, not bValid ? "N/A" : bBull ? "BULL" : bBear ? "BEAR" : "FLAT / WARMUP", text_color=not bValid ? color.silver : bBull ? #20C997 : bBear ? #F26078 : color.silver)
+    table.cell(panel, 0, 14, "Rule alignment B/S", text_color=#A9BBD0)
+    table.cell(panel, 1, 14, str.tostring(bullScore) + "/7 | " + str.tostring(bearScore) + "/7", text_color=color.white)
+    table.cell(panel, 0, 15, "Reference", text_color=#A9BBD0)
+    table.cell(panel, 1, 15, isPreview ? "PROVISIONAL" : referenceStatus, text_color=isPreview ? #E0A72D : referenceActive ? #20C997 : color.silver)
+    table.cell(panel, 0, 16, "HTF filter", text_color=#A9BBD0)
+    table.cell(panel, 1, 16, filterHTF ? (aValid and bValid ? "ON" : "INVALID TF") : "OFF", text_color=filterHTF and not (aValid and bValid) ? #F26078 : color.white)
